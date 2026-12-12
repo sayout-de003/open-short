@@ -44,6 +44,12 @@ def test_get_template(temp_store):
     assert top_cam["layout"] == "stacked_top_cam"
     assert "top_cam_crop" in top_cam["effects"]
 
+    # Verify multi-speaker podcast panel template
+    podcast_panel = temp_store.get_template("podcast_panel")
+    assert podcast_panel is not None
+    assert podcast_panel["layout"] == "panel_multi_speaker"
+    assert podcast_panel["category"] == "podcast"
+
 
 def test_filter_by_category(temp_store):
     gaming_tmpls = temp_store.list_templates(category="gaming")
@@ -84,3 +90,14 @@ def test_custom_template_crud(temp_store):
 def test_cannot_delete_builtin(temp_store):
     with pytest.raises(ValueError, match="Cannot delete built-in"):
         temp_store.delete_template("gaming_cinematic")
+
+
+def test_template_layout_not_overwritten_by_stacked_cam():
+    import reframe_v2
+    assert "PANEL" in reframe_v2._STATIC_LAYOUTS
+
+    from app import LAYOUT_ENV, LAYOUT_IMPLIES
+    assert "panel" in LAYOUT_ENV
+    assert LAYOUT_ENV["panel"] == "PANEL_LAYOUT"
+    assert "panel" in LAYOUT_IMPLIES
+

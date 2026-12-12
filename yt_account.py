@@ -289,7 +289,23 @@ def accounts(env=None):
     for name in names:
         text = str(env.get(name) or "").strip()
         if text:
+            if os.path.isfile(text):
+                try:
+                    with open(text, "r", encoding="utf-8") as f:
+                        text = f.read().strip()
+                except Exception:
+                    pass
             out.append(text + "\n")
+    if not out:
+        default_ck = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt")
+        if os.path.isfile(default_ck):
+            try:
+                with open(default_ck, "r", encoding="utf-8") as f:
+                    content = f.read().strip()
+                    if content:
+                        out.append(content + "\n")
+            except Exception:
+                pass
     return out
 
 

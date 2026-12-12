@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, AlertCircle, KeyRound, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket, Square, LayoutTemplate, Film } from 'lucide-react';
+import { Upload, Sparkles, Youtube, Instagram, Share2, ChevronDown, Check, Activity, LayoutDashboard, Settings, Plus, History, X, Terminal, Shield, LayoutGrid, Image, Globe, RotateCcw, Calendar, AlertTriangle, AlertCircle, KeyRound, Bot, Users, Smartphone, ExternalLink, Copy, CheckCircle2, Mail, Loader2, Download, Menu, Lock, Rocket, Square, LayoutTemplate, Film, Cookie } from 'lucide-react';
 import KeyInput from './components/KeyInput';
 import MediaInput from './components/MediaInput';
 import McpConnectCard from './components/McpConnectCard';
@@ -16,6 +16,8 @@ import ReframeEditor from './components/ReframeEditor';
 import UsageMeter from './components/UsageMeter';
 import TopUpModal from './components/TopUpModal';
 import WatermarkModal, { watermarkNoticeDismissed } from './components/WatermarkModal';
+import YouTubeCookieModal from './components/YouTubeCookieModal';
+import YouTubeCookieCard from './components/YouTubeCookieCard';
 import { getApiUrl } from './config';
 import StarBanner from './components/StarBanner';
 import PlanChoiceModal from './components/PlanChoiceModal';
@@ -333,6 +335,8 @@ function App() {
   }, [queueSlow, queueInfo]);
   // Why the last job could not start or failed, in plain words (or '').
   const [jobError, setJobError] = useState('');
+  const [mediaMode, setMediaMode] = useState('file');
+  const [showCookieModal, setShowCookieModal] = useState(false);
   // Durable R2 URLs (per clip index) for the current job — used as a fallback when
   // the ephemeral local /videos/ files have been cleaned up (e.g. after a reload).
   const [durableClips, setDurableClips] = useState({});
@@ -2162,6 +2166,8 @@ function App() {
                 <>
               <KeyInput onKeySet={setApiKey} savedKey={apiKey} localLlm={localLlm} />
 
+              <YouTubeCookieCard />
+
               <div className="card p-4 sm:p-6 mt-8">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                   <div className="flex items-center gap-3">
@@ -2705,12 +2711,24 @@ function App() {
                   selectedTemplate={selectedTemplate}
                   onSelectTemplate={setSelectedTemplate}
                   onOpenTemplates={() => setActiveTab('templates')}
+                  forcedMode={mediaMode}
                 />
 
                 <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-8 text-muted text-xs sm:text-sm">
                   <span className="flex items-center gap-2"><Youtube size={16} /> YouTube</span>
                   <span className="flex items-center gap-2"><Instagram size={16} /> Instagram</span>
                   <span className="flex items-center gap-2"><TikTokIcon size={16} /> TikTok</span>
+                </div>
+
+                <div className="pt-1 flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowCookieModal(true)}
+                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-paper3/80 border border-rule text-xs text-muted hover:text-ink hover:border-brass/40 transition-colors shadow-sm"
+                  >
+                    <Cookie size={14} className="text-brass" />
+                    <span>Configure YouTube Session (cookies.txt)</span>
+                  </button>
                 </div>
               </div>
               </div>
@@ -3113,11 +3131,32 @@ function App() {
                     ) : (status === 'error' || status === 'failed') ? (
                       <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-danger space-y-3 p-6 text-center animate-fade">
                         <AlertCircle size={28} className="text-danger" />
-                        <p className="font-medium text-sm text-ink">{jobError || "Generation failed"}</p>
+                        <p className="font-medium text-sm text-ink max-w-md">{jobError || "Generation failed"}</p>
                         <p className="text-xs text-muted max-w-sm leading-relaxed">
-                          An error occurred during video processing. You can try another video, check server logs on the left, or start fresh.
+                          {jobError && (jobError.includes('bot') || jobError.includes('Upload') || jobError.includes('YouTube'))
+                            ? "YouTube blocked downloading from this server IP. Uploading the video file directly works 100% reliably!"
+                            : "An error occurred during video processing. You can try another video, check server logs on the left, or start fresh."}
                         </p>
-                        <div className="flex items-center gap-2 pt-2">
+                        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                          {jobError && (jobError.includes('bot') || jobError.includes('Upload') || jobError.includes('YouTube') || jobError.includes('download')) && (
+                            <>
+                              <button
+                                onClick={() => {
+                                  setMediaMode('file');
+                                  handleReset();
+                                }}
+                                className="btn-primary py-2 px-4 text-xs flex items-center gap-1.5 bg-brass text-paper hover:bg-brass/90 shadow-sm"
+                              >
+                                <Upload size={14} /> Upload Video File Instead
+                              </button>
+                              <button
+                                onClick={() => setShowCookieModal(true)}
+                                className="btn-secondary py-2 px-4 text-xs flex items-center gap-1.5"
+                              >
+                                <Cookie size={14} className="text-brass" /> Add YouTube Cookies
+                              </button>
+                            </>
+                          )}
                           <button
                             onClick={handleReset}
                             className="btn-primary py-2 px-4 text-xs flex items-center gap-1.5"
@@ -3418,6 +3457,12 @@ function App() {
           plan={plan}
           onActivated={refreshMe}
           onClose={() => setShowTrialUpgrade(false)}
+        />
+      )}
+      {showCookieModal && (
+        <YouTubeCookieModal
+          isOpen={showCookieModal}
+          onClose={() => setShowCookieModal(false)}
         />
       )}
     </div>

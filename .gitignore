@@ -28,6 +28,10 @@ output/
 
 # Secrets
 .env
+cookies.txt
+
+# Vite temporary config bundles
+vite.config.js.timestamp-*.mjs
 
 # Generated metadata
 *_metadata.json

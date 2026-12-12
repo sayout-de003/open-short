@@ -79,7 +79,7 @@ export default function ScheduleWeekModal({ isOpen, onClose, clips, jobId, uploa
     const [ytDirectConfigured, setYtDirectConfigured] = useState(false);
     const [bufferConfigured, setBufferConfigured] = useState(false);
     const [bufferChannels, setBufferChannels] = useState([]);
-    const [selectedProvider, setSelectedProvider] = useState('buffer');
+    const [selectedProvider, setSelectedProvider] = useState('youtube');
 
     React.useEffect(() => {
         let ytOk = false;
@@ -90,7 +90,7 @@ export default function ScheduleWeekModal({ isOpen, onClose, clips, jobId, uploa
                 if (data && data.configured) {
                     setYtDirectConfigured(true);
                     ytOk = true;
-                    if (!bufOk) setSelectedProvider('youtube');
+                    setSelectedProvider(prev => (prev === 'buffer' && !bufOk) ? 'youtube' : prev);
                 }
             })
             .catch(() => {});
@@ -100,9 +100,14 @@ export default function ScheduleWeekModal({ isOpen, onClose, clips, jobId, uploa
             .then(data => {
                 if (data && data.configured) {
                     setBufferConfigured(true);
-                    bufOk = true;
-                    setBufferChannels(data.channels || []);
-                    setSelectedProvider('buffer');
+                    const channels = data.channels || [];
+                    setBufferChannels(channels);
+                    if (channels.length > 0) {
+                        bufOk = true;
+                        setSelectedProvider(prev => (ytOk ? 'both' : 'buffer'));
+                    } else if (ytOk) {
+                        setSelectedProvider('youtube');
+                    }
                 }
             })
             .catch(() => {});
@@ -183,12 +188,16 @@ export default function ScheduleWeekModal({ isOpen, onClose, clips, jobId, uploa
             const { clip, index, date } = targets[i];
             const scheduledIso = date.toISOString();
 
+            const actualProvider = selectedProvider === 'buffer' && bufferChannels.length === 0 && ytDirectConfigured
+                ? 'youtube'
+                : selectedProvider;
+
             const payload = {
                 job_id: jobId,
                 clip_index: index,
                 scheduled_at: scheduledIso,
                 platforms: selectedPlatforms,
-                provider: selectedProvider,
+                provider: actualProvider,
                 title: clip.video_title_for_youtube_short || 'Viral Short',
                 description: clip.video_description_for_instagram || clip.video_description_for_tiktok || '',
                 privacy_status: 'public'
@@ -251,15 +260,13 @@ export default function ScheduleWeekModal({ isOpen, onClose, clips, jobId, uploa
                     )}
                 </button>
             ) : (
-                <a
-                    href="https://app.upload-post.com/calendar"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-primary flex-1 no-underline"
+                <button
+                    onClick={onClose}
+                    className="btn-primary flex-1 flex items-center justify-center gap-1.5"
                 >
-                    <ExternalLink size={16} />
-                    view calendar
-                </a>
+                    <Check size={16} />
+                    done ({successCount} scheduled directly)
+                </button>
             )}
         </div>
     );

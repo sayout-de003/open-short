@@ -272,7 +272,7 @@ def apply_crop_overrides(xs, strategies, scene_boundaries, overrides,
 
 
 # Layouts whose crop is fixed for the whole scene: no camera trajectory.
-_STATIC_LAYOUTS = ('GENERAL', 'SPLIT', 'SCREENCAST', 'WIDE', 'INSET', 'TOP_INSET', 'ALTERNATE')
+_STATIC_LAYOUTS = ('GENERAL', 'SPLIT', 'SCREENCAST', 'WIDE', 'INSET', 'TOP_INSET', 'ALTERNATE', 'PANEL')
 
 # Decode only the frames the trajectory runs a detector on (see
 # _detection_frames). SPARSE_TRAJECTORY=0 pipes every frame again.
@@ -742,6 +742,33 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     if alternates:
         print(f"   🎬 Speaker-cut layout on {len(alternates)} scene(s)")
 
+    # Multi-speaker podcast panel detection: handles 3-4 people in frame
+    panels = {}
+    panel_scene_of = {}
+    import panel_layout
+    profile = os.getenv("CLIPPING_PROFILE", "auto").lower()
+    tmpl_env = os.environ.get("TEMPLATE_ID", "").strip().lower()
+    tmpl_layout_env = os.environ.get("TEMPLATE_LAYOUT", "").strip().lower()
+
+    panel_eligible = not passthrough and (
+        panel_layout.ENABLED
+        or profile in ("podcast", "auto", "generic")
+        or tmpl_layout_env in ("panel", "panel_multi_speaker", "panel_three_speaker", "panel_four_speaker", "split", "split_two_speaker")
+        or "panel" in os.environ.get("LAYOUTS", "").lower()
+    )
+    if panel_eligible:
+        detected_panels = panel_layout.detect_panel_scenes(
+            input_video, scenes, strategies)
+        for scene_idx, centres in detected_panels.items():
+            strategies[scene_idx] = 'PANEL'
+            start_f = scene_boundaries[scene_idx][0]
+            panels[start_f] = centres
+            panel_scene_of[start_f] = scene_idx
+            splits.pop(start_f, None)
+            alternates.pop(start_f, None)
+    if panels:
+        print(f"   👥 PANEL layout (multi-speaker podcast: 3-4 people) on {len(panels)} scene(s)")
+
     # SCREENCAST wins over SPLIT on the rare scene that qualifies for both: two
     # faces beside a chart still means the chart is what the shot is about, and
     # stacking the two speakers would crop it away entirely.
@@ -750,19 +777,21 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     # asking Gemini: offered as a fourth choice it answered "screencast" on all
     # five clips that had one, while camera_inset.detect finds all five with no
     # false positives. The box is fixed for the whole video, so it is found once.
-    profile = os.getenv("CLIPPING_PROFILE", "auto").lower()
     cam_pos_env = os.environ.get("STREAMER_CAM_POSITION", "").strip().lower()
-    tmpl_env = os.environ.get("TEMPLATE_ID", "").strip().lower()
-    tmpl_layout_env = os.environ.get("TEMPLATE_LAYOUT", "").strip().lower()
-    wants_stacked_cam = (
-        cam_pos_env in ("top", "bottom")
-        or tmpl_env == "streamer_stacked_top"
-        or tmpl_layout_env == "stacked_top_cam"
-    )
     is_gaming = (profile == "gaming")
 
+    # If the user or template explicitly requests a non-stacked layout, NEVER force stacked top cam (80/20)!
+    explicit_non_stacked = bool(
+        tmpl_layout_env and tmpl_layout_env not in ("stacked_top_cam", "top_inset", "inset")
+    )
+    wants_stacked_cam = not explicit_non_stacked and (
+        tmpl_layout_env in ("stacked_top_cam", "top_inset")
+        or tmpl_env == "streamer_stacked_top"
+        or (not tmpl_layout_env and not tmpl_env and cam_pos_env in ("top", "bottom"))
+    )
+
     inset = None
-    if is_gaming or wants_stacked_cam or (content_ranges and screencast_layout.ENABLED) or profile in ("auto", "generic"):
+    if (wants_stacked_cam or (not explicit_non_stacked and is_gaming) or (content_ranges and screencast_layout.ENABLED) or (not explicit_non_stacked and profile in ("auto", "generic"))):
         try:
             inset = camera_inset.detect(input_video)
         except Exception as e:
@@ -780,7 +809,7 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
     wide_count = 0
     inset_count = 0
 
-    if inset and (is_gaming or wants_stacked_cam or cam_pos_env == "top"):
+    if inset and wants_stacked_cam:
         # Streamer webcam: reframe scenes into stacked INSET layout
         # (defaults to TOP_INSET unless STREAMER_CAM_POSITION=bottom is explicitly set)
         top_cam = (cam_pos_env != "bottom")
@@ -790,6 +819,7 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
             strategies[scene_idx] = target_strategy
             splits.pop(start_f, None)
             alternates.pop(start_f, None)
+            panels.pop(start_f, None)
             insets[start_f] = inset
             inset_count += 1
         print(f"   🎮 Streamer webcam detected: routed {inset_count} scene(s) to stacked {target_strategy} layout (20/80)")
@@ -952,6 +982,10 @@ def render(input_video, final_output_video, aspect_ratio, content_ranges=None,
                 left, right = splits[start_f]
                 graph = split_layout.split_filtergraph(
                     orig_w, orig_h, out_w, out_h, left, right)
+            elif strategy == 'PANEL':
+                centres = panels[start_f]
+                graph = panel_layout.panel_filtergraph(
+                    orig_w, orig_h, out_w, out_h, centres)
             elif strategy == 'GENERAL':
                 graph = general_filtergraph(out_w, out_h,
                                             orig_w=orig_w, orig_h=orig_h)

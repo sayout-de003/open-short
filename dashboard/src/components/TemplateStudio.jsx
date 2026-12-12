@@ -173,6 +173,21 @@ export default function TemplateStudio({ selectedTemplateId = '', onApplyTemplat
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     {filteredTemplates.map((template) => {
                         const isSelected = activeTemplate?.id === template.id;
+                        const speakerLabel =
+                            template.layout === 'panel_multi_speaker' || template.layout === 'panel'
+                                ? '👥 Multi-Speaker Panel (3-4 people)'
+                                : template.layout === 'split_two_speaker' || template.layout === 'split'
+                                ? '👥 2-Speaker Dual Split (50/50)'
+                                : template.layout === 'active_speaker_switch'
+                                ? '🎙️ Dynamic Active Speaker Cut'
+                                : template.layout === 'stacked_top_cam'
+                                ? '🎮 20% Webcam / 80% Gameplay'
+                                : template.layout === 'screencast' || template.layout === 'screen_and_presenter'
+                                ? '🖥️ 62% Screen / 38% Presenter'
+                                : template.category === 'podcast'
+                                ? '👤 Single Host (Center Focus)'
+                                : '📐 Full 9:16 Action Framing';
+
                         return (
                             <div
                                 key={template.id}
@@ -181,7 +196,7 @@ export default function TemplateStudio({ selectedTemplateId = '', onApplyTemplat
                                 }`}
                             >
                                 <div>
-                                    <div className="flex items-center justify-between gap-2 mb-2">
+                                    <div className="flex items-center justify-between gap-2 mb-2.5">
                                         <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-paper3 border border-rule text-muted">
                                             {template.category}
                                         </span>
@@ -193,26 +208,27 @@ export default function TemplateStudio({ selectedTemplateId = '', onApplyTemplat
                                             <span className="text-[10px] text-brass">Custom Preset</span>
                                         )}
                                     </div>
-                                    <h3 className="text-sm font-semibold text-ink">{template.name}</h3>
-                                    <p className="text-xs text-muted font-mono mt-0.5">Layout: {template.layout}</p>
 
-                                    <div className="mt-3 space-y-1.5 text-xs text-ink2">
-                                        <div className="flex items-center justify-between">
-                                            <span className="text-muted text-[11px]">Duration:</span>
-                                            <span className="font-mono text-[11px]">{template.duration_range[0]}s – {template.duration_range[1]}s</span>
-                                        </div>
-                                        <div className="flex items-center justify-between">
-                                            <span className="text-muted text-[11px]">Captions:</span>
-                                            <span className="font-mono text-[11px] capitalize">{template.caption_preset}</span>
-                                        </div>
-                                        <div className="flex items-center justify-between">
-                                            <span className="text-muted text-[11px]">Audio Mix:</span>
-                                            <span className="font-mono text-[11px] capitalize">{template.audio_preset}</span>
+                                    {/* Visual Template Demo Preview */}
+                                    <div className="flex gap-3 items-center mb-3 p-2 bg-paper3/40 rounded-md border border-rule/50">
+                                        <TemplatePreview template={template} size="md" />
+                                        <div className="flex-1 min-w-0 space-y-1">
+                                            <h3 className="text-xs sm:text-sm font-semibold text-ink truncate">{template.name}</h3>
+                                            <div className="text-[10px] font-mono text-brass bg-brass/10 px-1.5 py-0.5 rounded inline-block">
+                                                {speakerLabel}
+                                            </div>
+                                            <p className="text-[11px] text-muted font-mono truncate">Layout: {template.layout}</p>
+                                            <p className="text-[11px] text-muted">
+                                                Captions: <span className="text-ink font-mono capitalize">{template.caption_preset}</span>
+                                            </p>
+                                            <p className="text-[11px] text-muted">
+                                                Duration: <span className="text-ink font-mono">{template.duration_range[0]}s–{template.duration_range[1]}s</span>
+                                            </p>
                                         </div>
                                     </div>
 
                                     {/* Effects Chips */}
-                                    <div className="flex flex-wrap gap-1 mt-3">
+                                    <div className="flex flex-wrap gap-1 mt-2">
                                         {template.effects.map((ef) => (
                                             <span
                                                 key={ef}
@@ -231,7 +247,7 @@ export default function TemplateStudio({ selectedTemplateId = '', onApplyTemplat
                                         className="btn-secondary !text-xs !py-1 flex-1 flex items-center justify-center gap-1.5"
                                     >
                                         <Eye size={13} />
-                                        <span>Preview &amp; Edit</span>
+                                        <span>View Demo &amp; Edit</span>
                                     </button>
                                     {onApplyTemplate && (
                                         <button
@@ -300,11 +316,21 @@ export default function TemplateStudio({ selectedTemplateId = '', onApplyTemplat
                                         onChange={(e) => updateActiveField('layout', e.target.value)}
                                         className="input-field py-1.5 text-xs"
                                     >
-                                        <option value="gameplay_center">gameplay_center (Centered viewport)</option>
-                                        <option value="stacked_top_cam">stacked_top_cam (Top streamer cam + bottom stream)</option>
-                                        <option value="gameplay_with_facecam">gameplay_with_facecam (Bottom cam inset)</option>
-                                        <option value="split_two_speaker">split_two_speaker (Dual speaker split)</option>
-                                        <option value="talking_head_center">talking_head_center (Podcast / Talk)</option>
+                                        <option value="talking_head_center">talking_head_center (Solo Podcast / Talking Head Center)</option>
+                                        <option value="split_two_speaker">split_two_speaker (Dual Speaker Split 50/50)</option>
+                                        <option value="panel_multi_speaker">panel_multi_speaker (Multi-Speaker Panel: 3-4 People / Roundtable)</option>
+                                        <option value="active_speaker_switch">active_speaker_switch (Dynamic Active Speaker Cut)</option>
+                                        <option value="stacked_top_cam">stacked_top_cam (Top streamer cam 20% + bottom gameplay 80%)</option>
+                                        <option value="gameplay_with_facecam">gameplay_with_facecam (Corner facecam PIP)</option>
+                                        <option value="gameplay_center">gameplay_center (Centered 9:16 Action)</option>
+                                        <option value="screencast">screencast (62% presentation screen + 38% presenter)</option>
+                                        <option value="code_viewport_focus">code_viewport_focus (Code editor + presenter)</option>
+                                        <option value="chart_and_presenter">chart_and_presenter (Finance chart + presenter)</option>
+                                        <option value="step_card_overlay">step_card_overlay (Step 1-2-3 card overlays)</option>
+                                        <option value="broadcast_lower_third">broadcast_lower_third (News anchor lower third)</option>
+                                        <option value="centered_visualizer">centered_visualizer (Audio waveform reactive)</option>
+                                        <option value="vlog_framing">vlog_framing (Handheld vlog viewfinder)</option>
+                                        <option value="cinematic_widescreen_boxed">cinematic_widescreen_boxed (16:9 Letterboxed)</option>
                                     </select>
                                 </div>
 

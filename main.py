@@ -1478,10 +1478,12 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
         if capped:
             return ('bestvideo[vcodec^=avc1][height<=720][ext=mp4]+bestaudio[ext=m4a]/'
                     'bestvideo[vcodec^=avc1][height<=720]+bestaudio/'
-                    'best[height<=720][ext=mp4]/best[height<=720]/best')
+                    'best[height<=720][ext=mp4]/best[height<=720]/'
+                    'bestvideo*[height<=720]+bestaudio/best[height<=720]/best')
         return ('bestvideo[vcodec^=avc1][height<=1080][ext=mp4]+bestaudio[ext=m4a]/'
                 'bestvideo[vcodec^=avc1][height<=1080]+bestaudio/'
-                'best[height<=1080][ext=mp4]/best[ext=mp4]/best')
+                'best[height<=1080][ext=mp4]/best[ext=mp4]/'
+                'bestvideo*+bestaudio/best')
 
     def _base_opts(extractor_args, proxy, cookies=True):
         return {
@@ -1506,6 +1508,8 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
                     'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
                 ),
             },
+            'js_runtimes': {'deno': {}},
+            'remote_components': {'ejs:github'},
         }
 
     # Wire bytes actually pulled through the (paid) proxy, summed across
@@ -1585,7 +1589,7 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
         # (yt_account): the account's request budget is shared by every job.
         with (yt_session.request() if (cookies and cookies_path) else contextlib.nullcontext()):
             with yt_dlp.YoutubeDL(_base_opts(extractor_args, proxy, cookies)) as ydl:
-                info = ydl.extract_info(url, download=False, process=False)
+                info = ydl.extract_info(url, download=False, process=True)
                 # Resolve channel /live redirects or playlist-like wrappers so is_live and formats are populated.
                 if info and (
                     info.get('_type') in ('url', 'url_transparent')
@@ -1676,7 +1680,10 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
                   f": downloading only the first {_range_cap / 60:.0f} min.")
         with yt_dlp.YoutubeDL(dl_opts) as ydl:
             if info.get('_type', 'video') == 'video' and info.get('formats'):
-                ydl.process_ie_result(info, download=True)
+                try:
+                    ydl.process_ie_result(info, download=True)
+                except Exception:
+                    ydl.download([url])
             else:
                 ydl.download([url])
         return sanitized
@@ -1705,7 +1712,7 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
          fallback_args if label.startswith('fallback') else hd_args,
          _hd_fmt_for(capped),
          proxy,
-         not (label.startswith('fallback') and hd_args))
+         bool(cookies_path) if proxy is None else not (label.startswith('fallback') and hd_args))
         for label, capped, proxy in plan_download_attempts(
             _direct_first, _statics, _proxy, bool(hd_args), youtube=is_youtube_url(url),
             skip_statics=_skip_statics)

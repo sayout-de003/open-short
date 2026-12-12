@@ -1,20 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Link2, Upload, FileVideo, X, Info, Loader2, ChevronDown, ClipboardPaste, Check, Sparkles, Gamepad2, Mic, GraduationCap, MessageSquare, LayoutTemplate } from 'lucide-react';
+import { Link2, Upload, FileVideo, X, Info, Loader2, ChevronDown, ClipboardPaste, Check, Sparkles, Gamepad2, Mic, GraduationCap, MessageSquare, LayoutTemplate, Eye, Cookie, Youtube } from 'lucide-react';
 import { track } from '../lib/analytics';
 import { getApiUrl } from '../config';
 import SourceCost from './SourceCost';
 import TemplatePreview from './TemplatePreview';
+import YouTubeCookieModal from './YouTubeCookieModal';
 
 const SUPPORTED_PLATFORMS = [
     'YouTube', 'Vimeo', 'TikTok', 'X / Twitter', 'Twitch', 'Kick',
     'Facebook', 'Instagram', 'Dailymotion', 'Reddit', 'Streamable',
 ];
 
-// Mirrors the server's MIN_SOURCE_SECONDS: shorter sources are rejected with a
-// 400 after the whole file was uploaded. Checking the duration in the browser
-// says so the moment the file is picked (a 27 s upload used to end in a bare
-// "That run failed").
-const MIN_SOURCE_SECONDS = 45;
+// Mirrors the server's MIN_SOURCE_SECONDS: shorter sources (< 10s) are rejected
+const MIN_SOURCE_SECONDS = 10;
 
 // Duration of a local video file in seconds, or null when the browser cannot
 // read it (unsupported codec): then the server stays the judge.
@@ -61,6 +59,7 @@ export const DEFAULT_TEMPLATES = [
     { id: 'gaming_fails', name: 'Gaming Fails', category: 'gaming', layout: 'gameplay_center', caption_preset: 'comic', duration_range: [10, 35] },
     { id: 'gaming_meme', name: 'Gaming Meme', category: 'gaming', layout: 'gameplay_center', caption_preset: 'impact', duration_range: [10, 30] },
     { id: 'podcast_split', name: 'Podcast Split Screen', category: 'podcast', layout: 'split_two_speaker', caption_preset: 'highlight', duration_range: [20, 60] },
+    { id: 'podcast_panel', name: 'Podcast Multi-Speaker (Panel)', category: 'podcast', layout: 'panel_multi_speaker', caption_preset: 'clean_subtitle', duration_range: [30, 90] },
     { id: 'podcast_cinematic', name: 'Podcast Cinematic', category: 'podcast', layout: 'talking_head_center', caption_preset: 'minimal_serif', duration_range: [30, 90] },
     { id: 'podcast_kinetic', name: 'Podcast Kinetic', category: 'podcast', layout: 'talking_head_center', caption_preset: 'karaoke', duration_range: [15, 45] },
     { id: 'podcast_reaction', name: 'Podcast Reaction', category: 'podcast', layout: 'split_two_speaker', caption_preset: 'highlight', duration_range: [15, 50] },
@@ -94,15 +93,47 @@ export default function MediaInput({
     selectedTemplate = '',
     onSelectTemplate = null,
     onOpenTemplates = null,
+    forcedMode = null,
 }) {
     const [youtubeUrlEnabled, setYoutubeUrlEnabled] = useState(true);
     // File upload is the primary path; the link is secondary.
-    const [mode, setMode] = useState('file'); // 'file' | 'url'
+    const [mode, setMode] = useState(forcedMode || 'file'); // 'file' | 'url'
+
+    useEffect(() => {
+        if (forcedMode) {
+            setMode(forcedMode);
+        }
+    }, [forcedMode]);
+    const [showCookieModal, setShowCookieModal] = useState(false);
+    const [cookieStatus, setCookieStatus] = useState(null);
+
+    const refreshCookieStatus = () => {
+        fetch('/api/youtube/cookies')
+            .then((r) => r.json())
+            .then((d) => setCookieStatus(d))
+            .catch(() => {});
+    };
+
+    useEffect(() => {
+        refreshCookieStatus();
+    }, []);
+
     const [url, setUrl] = useState('');
     const [file, setFile] = useState(null);
     const [fileSeconds, setFileSeconds] = useState(null);
     const fileTooShort = fileSeconds != null && fileSeconds < MIN_SOURCE_SECONDS;
-    const [acknowledged, setAcknowledged] = useState(false);
+    const [acknowledged, setAcknowledged] = useState(() => {
+        try {
+            return localStorage.getItem('os_acknowledged') !== 'false';
+        } catch {
+            return true;
+        }
+    });
+
+    const handleAcknowledgeChange = (val) => {
+        setAcknowledged(val);
+        try { localStorage.setItem('os_acknowledged', val ? 'true' : 'false'); } catch {}
+    };
     // {start, end} in seconds when the user picked a stretch under the cost line.
     const [range, setRange] = useState(null);
     const [outputFormat, setOutputFormat] = useState('vertical'); // vertical | horizontal | square
@@ -143,12 +174,51 @@ export default function MediaInput({
     });
     const [templates, setTemplates] = useState(DEFAULT_TEMPLATES);
 
-    // Sync when prop changes
-    useEffect(() => {
-        if (selectedTemplate !== undefined && selectedTemplate !== null) {
-            setTemplateId(selectedTemplate);
+    const handleTemplateChange = (newId) => {
+        setTemplateId(newId);
+        if (onSelectTemplate) onSelectTemplate(newId);
+        try { localStorage.setItem('os_template_id', newId); } catch {}
+        if (!newId) {
+            setLayout('auto');
+            try { localStorage.setItem('os_layout', 'auto'); } catch {}
+            return;
         }
-    }, [selectedTemplate]);
+        const tmpl = templates.find((t) => t.id === newId);
+        if (tmpl) {
+            if (tmpl.category) {
+                const profileMatch = CONTENT_PROFILES.find((p) => p.value === tmpl.category);
+                if (profileMatch) {
+                    setClippingProfile(tmpl.category);
+                    try { localStorage.setItem('os_clipping_profile', tmpl.category); } catch {}
+                }
+            }
+            let targetLayout = 'auto';
+            if (tmpl.layout === 'stacked_top_cam') {
+                targetLayout = 'stacked_top_cam';
+            } else if (tmpl.layout === 'split_two_speaker' || tmpl.layout === 'split') {
+                targetLayout = 'split';
+            } else if (tmpl.layout === 'panel_multi_speaker' || tmpl.layout === 'panel' || tmpl.layout === 'panel_three_speaker' || tmpl.layout === 'panel_four_speaker') {
+                targetLayout = 'panel';
+            } else if (tmpl.layout === 'active_speaker_switch') {
+                targetLayout = 'speaker_cut';
+            } else if (tmpl.layout === 'screencast' || tmpl.layout === 'screen_and_presenter') {
+                targetLayout = 'screencast';
+            } else if (tmpl.layout === 'talking_head_center' || tmpl.layout === 'gameplay_center' || tmpl.layout === 'cinematic_widescreen_boxed') {
+                targetLayout = 'none';
+            } else {
+                targetLayout = 'auto';
+            }
+            setLayout(targetLayout);
+            try { localStorage.setItem('os_layout', targetLayout); } catch {}
+
+            if (tmpl.duration_range && Array.isArray(tmpl.duration_range)) {
+                if (!clipMinSeconds && !clipMaxSeconds) {
+                    setClipMinSeconds(tmpl.duration_range[0]);
+                    setClipMaxSeconds(tmpl.duration_range[1]);
+                }
+            }
+        }
+    };
 
     // Fetch live templates from backend database to include custom ones
     useEffect(() => {
@@ -165,35 +235,14 @@ export default function MediaInput({
     }, []);
 
     const currentTemplate = templates.find((t) => t.id === templateId) || null;
+    const [demoModalTemplate, setDemoModalTemplate] = useState(null);
 
-    const handleTemplateChange = (newId) => {
-        setTemplateId(newId);
-        if (onSelectTemplate) onSelectTemplate(newId);
-        try { localStorage.setItem('os_template_id', newId); } catch {}
-        if (!newId) return;
-        const tmpl = templates.find((t) => t.id === newId);
-        if (tmpl) {
-            if (tmpl.category) {
-                const profileMatch = CONTENT_PROFILES.find((p) => p.value === tmpl.category);
-                if (profileMatch) {
-                    setClippingProfile(tmpl.category);
-                }
-            }
-            if (tmpl.layout === 'stacked_top_cam') {
-                setLayout('stacked_top_cam');
-            } else if (tmpl.layout === 'split_two_speaker' || tmpl.layout === 'split') {
-                setLayout('split');
-            } else if (tmpl.layout === 'screencast') {
-                setLayout('screencast');
-            }
-            if (tmpl.duration_range && Array.isArray(tmpl.duration_range)) {
-                if (!clipMinSeconds && !clipMaxSeconds) {
-                    setClipMinSeconds(tmpl.duration_range[0]);
-                    setClipMaxSeconds(tmpl.duration_range[1]);
-                }
-            }
+    // Sync when selectedTemplate prop changes from Studio or parent
+    useEffect(() => {
+        if (selectedTemplate !== undefined && selectedTemplate !== null && selectedTemplate !== templateId) {
+            handleTemplateChange(selectedTemplate);
         }
-    };
+    }, [selectedTemplate]);
 
     const [pasteFeedback, setPasteFeedback] = useState(false);
     const infoRef = useRef(null);
@@ -264,7 +313,9 @@ export default function MediaInput({
 
     const handleSubmit = (e) => {
         e.preventDefault();
-        if (!acknowledged) return;
+        if (!acknowledged) {
+            handleAcknowledgeChange(true);
+        }
         const advanced = {
             targetClips: targetClips || null,
             clipMinSeconds: clipMinSeconds || null,
@@ -302,7 +353,7 @@ export default function MediaInput({
     };
 
     const hasMedia = mode === 'url' ? Boolean(url) : Boolean(file && !fileTooShort);
-    const canSubmit = hasMedia && acknowledged && !isProcessing;
+    const canSubmit = hasMedia && !isProcessing;
 
     return (
         <div className="card p-4 sm:p-6 animate-fade">
@@ -311,29 +362,27 @@ export default function MediaInput({
                 <button
                     type="button"
                     onClick={() => setMode('file')}
-                    className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-[6px] text-xs lowercase font-medium transition-all ${
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-[6px] text-xs font-medium transition-all ${
                         mode === 'file'
                             ? 'bg-paper3 text-ink border border-rule2 shadow-sm text-brass'
                             : 'text-muted hover:text-ink2 hover:bg-paper3/30'
                     }`}
                 >
                     <Upload size={15} className={mode === 'file' ? 'text-brass' : ''} />
-                    <span>Upload File</span>
+                    <span>Upload Video File</span>
                 </button>
-                {youtubeUrlEnabled && (
-                    <button
-                        type="button"
-                        onClick={() => setMode('url')}
-                        className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-[6px] text-xs lowercase font-medium transition-all ${
-                            mode === 'url'
-                                ? 'bg-paper3 text-ink border border-rule2 shadow-sm text-brass'
-                                : 'text-muted hover:text-ink2 hover:bg-paper3/30'
-                        }`}
-                    >
-                        <Link2 size={15} className={mode === 'url' ? 'text-brass' : ''} />
-                        <span>Video URL</span>
-                    </button>
-                )}
+                <button
+                    type="button"
+                    onClick={() => setMode('url')}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-[6px] text-xs font-medium transition-all ${
+                        mode === 'url'
+                            ? 'bg-paper3 text-ink border border-rule2 shadow-sm'
+                            : 'text-muted hover:text-ink2 hover:bg-paper3/30'
+                    }`}
+                >
+                    <Youtube size={16} className={mode === 'url' ? 'text-red-500' : 'text-muted'} />
+                    <span className={mode === 'url' ? 'font-semibold text-ink' : ''}>YouTube / Link</span>
+                </button>
             </div>
 
             <form onSubmit={handleSubmit}>
@@ -391,6 +440,32 @@ export default function MediaInput({
                                     </div>
                                 )}
                             </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 px-3 py-2 rounded-[6px] bg-paper3/60 border border-rule text-muted text-xs leading-normal">
+                            <span className="text-brass font-medium">💡 Tip:</span>
+                            <span>YouTube bot checks can block datacenter IPs. If a link fails, click <button type="button" onClick={() => setMode('file')} className="text-brass underline font-medium hover:text-ink">Upload File</button> to clip your video file directly.</span>
+                        </div>
+                        <div className="flex items-center justify-between px-3 py-2 rounded-[6px] bg-paper3/80 border border-rule text-xs">
+                            <div className="flex items-center gap-2">
+                                <Cookie size={14} className={cookieStatus?.configured ? "text-ok" : "text-brass"} />
+                                <span className="font-medium text-ink">YouTube Session:</span>
+                                {cookieStatus?.configured ? (
+                                    <span className="badge-ok text-[10px] py-0.5 px-2">
+                                        Active ({cookieStatus.cookie_count} cookies)
+                                    </span>
+                                ) : (
+                                    <span className="badge-quiet text-[10px] py-0.5 px-2">
+                                        Not Configured
+                                    </span>
+                                )}
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowCookieModal(true)}
+                                className="text-brass hover:text-ink font-medium underline text-xs transition-colors flex items-center gap-1"
+                            >
+                                {cookieStatus?.configured ? 'Manage Cookies' : 'Add cookies.txt'}
+                            </button>
                         </div>
                     </div>
                 ) : (
@@ -571,20 +646,30 @@ export default function MediaInput({
                         )}
                     </div>
                     {currentTemplate && (
-                        <div className="mt-2.5 bg-paper3/60 rounded-md p-2.5 text-[11px] text-muted flex items-center gap-3 border border-rule/60 animate-fade">
-                            <TemplatePreview template={currentTemplate} size="md" />
-                            <div className="flex-1 min-w-0 space-y-1">
-                                <div className="flex items-center gap-1.5">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-brass shrink-0" />
-                                    <strong className="text-ink text-xs truncate">{currentTemplate.name}</strong>
+                        <div className="mt-2.5 bg-paper3/60 rounded-md p-2.5 text-[11px] text-muted flex items-center justify-between gap-3 border border-rule/60 animate-fade">
+                            <div className="flex items-center gap-3 min-w-0">
+                                <TemplatePreview template={currentTemplate} size="md" />
+                                <div className="space-y-1 min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-brass shrink-0" />
+                                        <strong className="text-ink text-xs truncate">{currentTemplate.name}</strong>
+                                    </div>
+                                    <p className="m-0 text-[11px] text-ink2">
+                                        Layout: <span className="font-mono text-brass font-medium">{currentTemplate.layout}</span>
+                                    </p>
+                                    <p className="m-0 text-[11px] text-ink2">
+                                        Captions: <span className="font-mono">{currentTemplate.caption_preset}</span> · {currentTemplate.duration_range?.[0]}–{currentTemplate.duration_range?.[1]}s
+                                    </p>
                                 </div>
-                                <p className="m-0 text-[11px] text-ink2">
-                                    Layout: <span className="font-mono">{currentTemplate.layout}</span>
-                                </p>
-                                <p className="m-0 text-[11px] text-ink2">
-                                    Captions: <span className="font-mono">{currentTemplate.caption_preset}</span> · {currentTemplate.duration_range?.[0]}–{currentTemplate.duration_range?.[1]}s
-                                </p>
                             </div>
+                            <button
+                                type="button"
+                                onClick={() => setDemoModalTemplate(currentTemplate)}
+                                className="btn-secondary !text-xs !py-1 px-2.5 flex items-center gap-1.5 shrink-0 self-center"
+                            >
+                                <Eye size={12} />
+                                <span>View Demo</span>
+                            </button>
                         </div>
                     )}
                     {/* Quick visual template cards for the top presets */}
@@ -592,19 +677,31 @@ export default function MediaInput({
                         {templates.slice(0, 8).map((t) => {
                             const active = t.id === templateId;
                             return (
-                                <button
-                                    key={t.id}
-                                    type="button"
-                                    onClick={() => handleTemplateChange(t.id)}
-                                    className={`shrink-0 flex flex-col items-center gap-1 p-1.5 rounded-md border text-center transition-colors ${
-                                        active
-                                            ? 'border-brass bg-paper3 text-ink'
-                                            : 'border-rule/60 bg-paper2/60 text-muted hover:border-rule2 hover:text-ink2'
-                                    }`}
-                                >
-                                    <TemplatePreview template={t} size="sm" />
-                                    <span className="text-[10px] font-medium max-w-[68px] truncate">{t.name}</span>
-                                </button>
+                                <div key={t.id} className="relative group shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => handleTemplateChange(t.id)}
+                                        className={`flex flex-col items-center gap-1 p-1.5 rounded-md border text-center transition-colors ${
+                                            active
+                                                ? 'border-brass bg-paper3 text-ink shadow-sm ring-1 ring-brass/40'
+                                                : 'border-rule/60 bg-paper2/60 text-muted hover:border-rule2 hover:text-ink2'
+                                        }`}
+                                    >
+                                        <TemplatePreview template={t} size="sm" />
+                                        <span className="text-[10px] font-medium max-w-[68px] truncate">{t.name}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setDemoModalTemplate(t);
+                                        }}
+                                        title={`View ${t.name} Demo`}
+                                        className="absolute top-1 right-1 bg-black/80 hover:bg-brass hover:text-black text-white p-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity"
+                                    >
+                                        <Eye size={10} />
+                                    </button>
+                                </div>
                             );
                         })}
                     </div>
@@ -683,8 +780,10 @@ export default function MediaInput({
                                     aria-label="vertical layout"
                                 >
                                     <option value="auto">Auto (AI picks per video)</option>
-                                    <option value="stacked_top_cam">Streamer cam on top (stacked)</option>
-                                    <option value="split">Two speakers stacked</option>
+                                    <option value="stacked_top_cam">Streamer cam on top (stacked 20/80)</option>
+                                    <option value="split">Two speakers stacked (50/50 dual split)</option>
+                                    <option value="panel">Multi-speaker panel (3-4 people podcast)</option>
+                                    <option value="speaker_cut">Active speaker cut (switch to speaker)</option>
                                     <option value="screencast">Screen over presenter</option>
                                     <option value="none">Single crop only</option>
                                 </select>
@@ -737,7 +836,7 @@ export default function MediaInput({
                     <input
                         type="checkbox"
                         checked={acknowledged}
-                        onChange={(e) => setAcknowledged(e.target.checked)}
+                        onChange={(e) => handleAcknowledgeChange(e.target.checked)}
                         className="mt-0.5 w-4 h-4 shrink-0 accent-[var(--color-accent)] cursor-pointer rounded"
                     />
                     <span className="text-[12px] sm:text-xs leading-relaxed text-muted">
@@ -769,13 +868,99 @@ export default function MediaInput({
                 {!isProcessing && !canSubmit && (
                     <p className="text-[11px] text-center text-muted mt-2">
                         {!hasMedia
-                            ? 'Please provide a video file or link to continue'
-                            : !acknowledged
-                            ? 'Please confirm content rights above to generate clips'
+                            ? (fileTooShort
+                                ? `Video is too short (${Math.round(fileSeconds)}s). Clip generation needs at least ${MIN_SOURCE_SECONDS}s.`
+                                : 'Please provide a video file or link to continue')
                             : ''}
                     </p>
                 )}
             </form>
+
+            {/* Template Demo Preview Modal */}
+            {demoModalTemplate && (
+                <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+                    <div className="bg-paper border border-rule rounded-card max-w-md w-full p-6 shadow-2xl space-y-4 animate-scaleUp">
+                        <div className="flex items-center justify-between border-b border-rule pb-3">
+                            <div>
+                                <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-paper3 text-muted">
+                                    {demoModalTemplate.category}
+                                </span>
+                                <h3 className="text-base font-semibold text-ink mt-1">{demoModalTemplate.name}</h3>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setDemoModalTemplate(null)}
+                                className="p-1.5 text-muted hover:text-ink rounded"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div className="flex justify-center py-2">
+                            <TemplatePreview template={demoModalTemplate} size="lg" />
+                        </div>
+
+                        <div className="space-y-2 text-xs bg-paper3/50 p-3 rounded-md border border-rule/50">
+                            <div className="flex justify-between">
+                                <span className="text-muted">Layout Format:</span>
+                                <span className="font-mono text-ink font-semibold">{demoModalTemplate.layout}</span>
+                            </div>
+                            <div className="flex justify-between">
+                                <span className="text-muted">Capacity:</span>
+                                <span className="font-mono text-brass font-medium">
+                                    {demoModalTemplate.layout === 'panel_multi_speaker' || demoModalTemplate.layout === 'panel'
+                                        ? '3-4 Speakers / Hosts'
+                                        : demoModalTemplate.layout === 'split_two_speaker' || demoModalTemplate.layout === 'split'
+                                        ? '2 Speakers (Dual Split)'
+                                        : demoModalTemplate.layout === 'active_speaker_switch'
+                                        ? 'Dynamic Multi-Speaker (Auto-Cut)'
+                                        : demoModalTemplate.layout === 'stacked_top_cam'
+                                        ? 'Webcam (20%) + Gameplay (80%)'
+                                        : demoModalTemplate.layout === 'screencast'
+                                        ? 'Screen Share (62%) + Presenter (38%)'
+                                        : 'Single Speaker / Focused Action'}
+                                </span>
+                            </div>
+                            <div className="flex justify-between">
+                                <span className="text-muted">Caption Typography:</span>
+                                <span className="font-mono text-ink capitalize">{demoModalTemplate.caption_preset}</span>
+                            </div>
+                            <div className="flex justify-between">
+                                <span className="text-muted">Target Length:</span>
+                                <span className="font-mono text-ink">{demoModalTemplate.duration_range?.[0]}s – {demoModalTemplate.duration_range?.[1]}s</span>
+                            </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-rule">
+                            <button
+                                type="button"
+                                onClick={() => setDemoModalTemplate(null)}
+                                className="btn-secondary !text-xs !py-1.5 px-3"
+                            >
+                                Close
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    handleTemplateChange(demoModalTemplate.id);
+                                    setDemoModalTemplate(null);
+                                }}
+                                className="btn-primary !text-xs !py-1.5 px-4 flex items-center gap-1.5"
+                            >
+                                <Check size={14} />
+                                <span>Select This Template</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {showCookieModal && (
+                <YouTubeCookieModal
+                    isOpen={showCookieModal}
+                    onClose={() => setShowCookieModal(false)}
+                    onCookiesUpdated={refreshCookieStatus}
+                />
+            )}
         </div>
     );
 }

@@ -152,11 +152,8 @@ UPLOADS_MAX_GB = int(os.environ.get("UPLOADS_MAX_GB", "15"))
 # Pre-flight quality gate: warn before processing a YouTube source below this
 # height (0 disables). Only applies to URLs; uploads are whatever the user gave.
 QUALITY_GATE_MIN_HEIGHT = int(os.environ.get("QUALITY_GATE_MIN_HEIGHT", "720"))
-# Reject sources shorter than this before starting (0 disables). A 24s YouTube
-# Short cannot yield 15-60s clips: Gemini returns nothing, the job burns
-# managed minutes and dies with "no usable clips" (prod 20-ago: 3 of 5 recent
-# failures were exactly this, one user retrying the same 24s video).
-MIN_SOURCE_SECONDS = int(os.environ.get("MIN_SOURCE_SECONDS", "45"))
+# Reject sources shorter than this before starting (0 disables).
+MIN_SOURCE_SECONDS = int(os.environ.get("MIN_SOURCE_SECONDS", "10"))
 QUALITY_PROBE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "quality_probe.py")
 
 # Server credentials the pipeline subprocesses (main.py, quality_probe.py) never
@@ -5210,6 +5207,13 @@ def _finish_job(job_id, returncode, output_dir):
             jobs[job_id]['logs'].append("No metadata file generated.")
     else:
         jobs[job_id]['status'] = 'failed'
+        all_logs = " ".join(jobs[job_id].get('logs', []))
+        if "rotated in the browser" in all_logs.lower() or "no longer valid" in all_logs.lower():
+            jobs[job_id]['error'] = "Your YouTube cookies were rotated or invalidated by Google. To fix: Open an Incognito/Private window in Chrome/Firefox, log into YouTube, export cookies.txt, and simply CLOSE the window (do NOT click Log Out). Or use the 'Upload File' tab."
+        elif "bot" in all_logs.lower() or "sign in to confirm" in all_logs.lower():
+            jobs[job_id]['error'] = "YouTube blocked the download (Sign in to confirm you're not a bot). Download the video manually and upload it using the 'Upload File' tab, or configure YOUTUBE_COOKIES."
+        else:
+            jobs[job_id]['error'] = err_text or f"Process failed with exit code {returncode}"
         jobs[job_id]['logs'].append(_scrub_secrets(f"Process failed with exit code {returncode}"))
 
 
@@ -6184,14 +6188,19 @@ def _reject_short_source(duration: float):
 # AI may apply.
 LAYOUT_ENV = {
     "split": "SPLIT_LAYOUT",          # two speakers stacked
+    "panel": "PANEL_LAYOUT",          # multi-speaker panel (3-4 people)
+    "multi_speaker": "PANEL_LAYOUT",  # multi-speaker panel
     "screencast": "SCREENCAST_LAYOUT",  # slides/screen share over the speaker
     "speaker_cut": "SPEAKER_CUT",     # hard cuts to whoever is talking
     "punch_in": "PUNCH_IN",           # small push on the clip's beats
+    "stacked_top_cam": "STREAMER_CAM_POSITION", # streamer cam on top (20/80)
 }
 
 # Stacking and cutting both need to know who is speaking.
 LAYOUT_IMPLIES = {
     "split": ["SPEAKER_SIGNAL"],
+    "panel": ["SPEAKER_SIGNAL"],
+    "multi_speaker": ["SPEAKER_SIGNAL"],
     "speaker_cut": ["SPEAKER_SIGNAL"],
 }
 
@@ -6356,6 +6365,10 @@ def layout_env(requested):
             continue
         if key == "none":
             env["AUTO_LAYOUT"] = "0"
+            continue
+        if key in ("stacked_top_cam", "top_inset", "inset"):
+            env["STREAMER_CAM_POSITION"] = "top"
+            env["TEMPLATE_LAYOUT"] = "stacked_top_cam"
             continue
         var = LAYOUT_ENV.get(key)
         if not var:
@@ -6630,14 +6643,35 @@ async def process_endpoint(
             tmpl_obj = get_template_store().get_template(template_id)
             if tmpl_obj:
                 print(f"🎨 [Template] Using template preset: {template_id} ({tmpl_obj.get('name')})")
+                env["TEMPLATE_ID"] = template_id
                 if not clipping_profile or clipping_profile == "auto":
                     effective_profile = ContentProfile.normalize(tmpl_obj.get("category", effective_profile))
                 tmpl_layout = tmpl_obj.get("layout")
+                env["TEMPLATE_LAYOUT"] = tmpl_layout or ""
                 if tmpl_layout == "stacked_top_cam":
                     env["STREAMER_CAM_POSITION"] = "top"
-                    env["TEMPLATE_LAYOUT"] = "stacked_top_cam"
-                elif tmpl_layout in ("split_two_speaker", "split") and "split" not in layouts:
-                    layouts.append("split")
+                    if "stacked_top_cam" not in layouts:
+                        layouts.append("stacked_top_cam")
+                else:
+                    env.pop("STREAMER_CAM_POSITION", None)
+                    layouts = [l for l in layouts if l != "stacked_top_cam"]
+                    if tmpl_layout in ("split_two_speaker", "split") and "split" not in layouts:
+                        layouts.append("split")
+                        env["SPLIT_LAYOUT"] = "1"
+                        env["SPEAKER_SIGNAL"] = "1"
+                    elif tmpl_layout in ("panel_multi_speaker", "panel", "panel_three_speaker", "panel_four_speaker", "multi_speaker") and "panel" not in layouts:
+                        layouts.append("panel")
+                        env["PANEL_LAYOUT"] = "1"
+                        env["SPEAKER_SIGNAL"] = "1"
+                    elif tmpl_layout in ("active_speaker_switch", "speaker_cut") and "speaker_cut" not in layouts:
+                        layouts.append("speaker_cut")
+                        env["SPEAKER_CUT"] = "1"
+                        env["SPEAKER_SIGNAL"] = "1"
+                    elif tmpl_layout == "screencast" and "screencast" not in layouts:
+                        layouts.append("screencast")
+                        env["SCREENCAST_LAYOUT"] = "1"
+                    elif tmpl_layout in ("talking_head_center", "gameplay_center", "center", "single_speaker", "fullscreen"):
+                        env["AUTO_LAYOUT"] = "0"
                 if tmpl_obj.get("duration_range") and not clip_min_seconds and not clip_max_seconds:
                     dr = tmpl_obj["duration_range"]
                     if isinstance(dr, (list, tuple)) and len(dr) == 2:
@@ -6681,9 +6715,11 @@ async def process_endpoint(
     # already takes.
     chosen = layout_env(layouts)
     env.update(chosen)
-    if "stacked_top_cam" in layouts:
+    if "stacked_top_cam" in layouts and env.get("TEMPLATE_LAYOUT", "stacked_top_cam") == "stacked_top_cam":
         env["STREAMER_CAM_POSITION"] = "top"
         env["TEMPLATE_LAYOUT"] = "stacked_top_cam"
+    elif env.get("TEMPLATE_LAYOUT") and env.get("TEMPLATE_LAYOUT") != "stacked_top_cam":
+        env.pop("STREAMER_CAM_POSITION", None)
     if chosen:
         print(f"[layouts] job={job_id} enabled={sorted(chosen)}")
 
@@ -7121,6 +7157,7 @@ async def get_status(job_id: str, request: Request):
     _logs_view = _visible_logs_timed(job['logs'])
     return {
         "status": _presented_status(job_id, job),
+        "error": job.get('error'),
         "logs": _logs_view[0],
         # When each line arrived (epoch seconds, parallel to "logs"), or None.
         "log_times": _logs_view[1],
@@ -9895,6 +9932,8 @@ class YouTubePublishRequest(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     privacy_status: Optional[str] = "public"
+    publish_at: Optional[str] = None
+    scheduled_at: Optional[str] = None
     tags: Optional[List[str]] = None
     category_id: Optional[str] = None
 
@@ -9907,6 +9946,144 @@ class YouTubeExchangeRequest(BaseModel):
     code: Optional[str] = None
     redirect_uri: Optional[str] = None
     refresh_token: Optional[str] = None
+
+
+COOKIE_FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt")
+
+
+class YouTubeCookiesPayload(BaseModel):
+    cookies: str
+
+
+def _count_valid_cookies(text: str) -> int:
+    if not text:
+        return 0
+    count = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7:
+            count += 1
+    return count
+
+
+@app.get("/api/youtube/cookies")
+async def get_youtube_cookies_status():
+    """Return status of configured YouTube download session cookies."""
+    file_exists = os.path.isfile(COOKIE_FILE_PATH)
+    env_cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
+
+    source = None
+    text = ""
+    if file_exists:
+        try:
+            with open(COOKIE_FILE_PATH, "r", encoding="utf-8") as f:
+                text = f.read()
+            source = "cookies.txt"
+        except Exception:
+            pass
+    elif env_cookies:
+        if os.path.isfile(env_cookies):
+            try:
+                with open(env_cookies, "r", encoding="utf-8") as f:
+                    text = f.read()
+                source = "cookies.txt"
+            except Exception:
+                pass
+        else:
+            text = env_cookies
+            source = "env"
+
+    count = _count_valid_cookies(text)
+    updated_at = None
+    if file_exists:
+        try:
+            updated_at = datetime.fromtimestamp(os.path.getmtime(COOKIE_FILE_PATH)).isoformat()
+        except Exception:
+            pass
+
+    return {
+        "configured": count > 0,
+        "cookie_count": count,
+        "file_exists": file_exists,
+        "source": source,
+        "updated_at": updated_at,
+    }
+
+
+@app.post("/api/youtube/cookies")
+async def save_youtube_cookies(payload: YouTubeCookiesPayload):
+    """Save raw Netscape cookies for YouTube downloads."""
+    raw = payload.cookies.strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Cookie content cannot be empty.")
+
+    if not raw.startswith("# Netscape") and not raw.startswith("# HTTP Cookie"):
+        raw = "# Netscape HTTP Cookie File\n" + raw
+
+    count = _count_valid_cookies(raw)
+    if count == 0 and "youtube" not in raw.lower():
+        raise HTTPException(status_code=400, detail="Invalid cookie format. Please paste a valid Netscape cookies.txt containing YouTube cookies.")
+
+    try:
+        with open(COOKIE_FILE_PATH, "w", encoding="utf-8") as f:
+            f.write(raw + "\n")
+        os.chmod(COOKIE_FILE_PATH, 0o600)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to write cookies.txt: {e}")
+
+    os.environ["YOUTUBE_COOKIES"] = COOKIE_FILE_PATH
+
+    env_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if os.path.isfile(env_file):
+        try:
+            with open(env_file, "r", encoding="utf-8") as f:
+                content = f.read()
+            if re.search(r"^#?\s*YOUTUBE_COOKIES=.*", content, flags=re.MULTILINE):
+                content = re.sub(
+                    r"^#?\s*YOUTUBE_COOKIES=.*",
+                    f"YOUTUBE_COOKIES={COOKIE_FILE_PATH}",
+                    content,
+                    flags=re.MULTILINE
+                )
+            else:
+                content += f"\nYOUTUBE_COOKIES={COOKIE_FILE_PATH}\n"
+            with open(env_file, "w", encoding="utf-8") as f:
+                f.write(content)
+        except Exception as e:
+            logger.warning(f"Failed to persist YOUTUBE_COOKIES to .env: {e}")
+
+    return {
+        "success": True,
+        "cookie_count": count,
+        "message": f"Successfully configured {count} YouTube cookies! YouTube URL downloads are now authenticated."
+    }
+
+
+@app.delete("/api/youtube/cookies")
+async def delete_youtube_cookies():
+    """Remove saved YouTube session cookies."""
+    if os.path.isfile(COOKIE_FILE_PATH):
+        try:
+            os.remove(COOKIE_FILE_PATH)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to remove cookies.txt: {e}")
+    os.environ.pop("YOUTUBE_COOKIES", None)
+
+    env_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if os.path.isfile(env_file):
+        try:
+            with open(env_file, "r", encoding="utf-8") as f:
+                content = f.read()
+            content = re.sub(r"^YOUTUBE_COOKIES=.*", "# YOUTUBE_COOKIES=", content, flags=re.MULTILINE)
+            with open(env_file, "w", encoding="utf-8") as f:
+                f.write(content)
+        except Exception:
+            pass
+
+    return {"success": True, "message": "YouTube cookies removed."}
 
 
 @app.get("/api/youtube/config")
@@ -10098,14 +10275,19 @@ async def publish_to_youtube(req: YouTubePublishRequest, request: Request):
         "Check out this clip!"
     )
 
+    scheduled_target = req.publish_at or req.scheduled_at
     try:
-        print(f"📡 Uploading clip {req.clip_index} of job {req.job_id} directly to YouTube...")
+        if scheduled_target:
+            print(f"📡 Scheduling clip {req.clip_index} of job {req.job_id} directly in YouTube for {scheduled_target}...")
+        else:
+            print(f"📡 Uploading clip {req.clip_index} of job {req.job_id} directly to YouTube...")
         result = await asyncio.to_thread(
             youtube_publisher.upload_video_to_youtube,
             file_path=file_path,
             title=final_title,
             description=final_description,
             privacy_status=req.privacy_status,
+            publish_at=scheduled_target,
             tags=req.tags,
             category_id=req.category_id,
         )
@@ -10454,12 +10636,13 @@ async def post_to_socials(req: SocialPostRequest, request: Request):
                 clip.get('video_description_for_tiktok') or
                 "Check out this clip!"
             )
-            print(f"📡 Uploading directly to YouTube via YouTube Data API v3...")
+            print(f"📡 Uploading directly to YouTube via YouTube Data API v3 (scheduled={bool(req.scheduled_date)})...")
             direct_yt_result = await asyncio.to_thread(
                 youtube_publisher.upload_video_to_youtube,
                 file_path=file_path,
                 title=final_title,
                 description=final_description,
+                publish_at=req.scheduled_date,
             )
         except Exception as e:
             print(f"❌ Direct YouTube upload failed: {e}")

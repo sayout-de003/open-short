@@ -339,6 +339,20 @@ def fetch_transcript(video_id: str, lang: Optional[str] = None) -> dict:
 
     url = f"https://www.youtube.com/watch?v={video_id}"
     cookies_env = os.environ.get("YOUTUBE_COOKIES")
+    if not cookies_env:
+        default_ck = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt")
+        if os.path.isfile(default_ck):
+            try:
+                with open(default_ck, "r", encoding="utf-8") as f:
+                    cookies_env = f.read().strip()
+            except Exception:
+                pass
+    elif os.path.isfile(cookies_env):
+        try:
+            with open(cookies_env, "r", encoding="utf-8") as f:
+                cookies_env = f.read().strip()
+        except Exception:
+            pass
     ck_path = None
     errors = []
     try:

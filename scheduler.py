@@ -307,12 +307,18 @@ async def execute_due_posts(app_module):
                             description=description,
                             privacy_status=post.get("privacy_status", "public"),
                         )
-                        results_collected["youtube"] = {
-                            "video_id": yt_result.get("video_id"),
-                            "url": yt_result.get("url"),
-                            "shorts_url": yt_result.get("shorts_url"),
-                        }
-                        print(f"✅ [Scheduler] Auto-posted to YouTube successfully: {yt_result.get('shorts_url')}")
+                        if yt_result.get("quota_exceeded"):
+                            results_collected["youtube_error"] = yt_result.get("error", "YouTube quota exceeded")
+                            print(f"⚠️ [Scheduler] YouTube daily quota exceeded: {yt_result.get('error')}")
+                        elif yt_result.get("success") or yt_result.get("video_id"):
+                            results_collected["youtube"] = {
+                                "video_id": yt_result.get("video_id"),
+                                "url": yt_result.get("url"),
+                                "shorts_url": yt_result.get("shorts_url"),
+                            }
+                            print(f"✅ [Scheduler] Auto-posted to YouTube successfully: {yt_result.get('shorts_url')}")
+                        else:
+                            results_collected["youtube_error"] = yt_result.get("error", "Upload did not succeed")
                     except Exception as yt_err:
                         print(f"❌ [Scheduler] YouTube upload failed: {yt_err}")
                         results_collected["youtube_error"] = str(yt_err)

@@ -255,7 +255,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     const [bufferConfigured, setBufferConfigured] = useState(false);
     const [bufferAccount, setBufferAccount] = useState(null);
     const [bufferChannels, setBufferChannels] = useState([]);
-    const [selectedProvider, setSelectedProvider] = useState('buffer');
+    const [selectedProvider, setSelectedProvider] = useState('youtube');
 
     useEffect(() => {
         let ytOk = false;
@@ -267,7 +267,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     setYtDirectConfigured(true);
                     ytOk = true;
                     if (data.default_privacy) setYtPrivacy(data.default_privacy);
-                    if (!bufOk) setSelectedProvider('youtube');
+                    setSelectedProvider(prev => (prev === 'buffer' && !bufOk) ? 'youtube' : prev);
                 }
             })
             .catch(() => {});
@@ -277,10 +277,15 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             .then(data => {
                 if (data && data.configured) {
                     setBufferConfigured(true);
-                    bufOk = true;
                     setBufferAccount(data.account);
-                    setBufferChannels(data.channels || []);
-                    setSelectedProvider('buffer');
+                    const channels = data.channels || [];
+                    setBufferChannels(channels);
+                    if (channels.length > 0) {
+                        bufOk = true;
+                        setSelectedProvider(prev => (ytOk ? 'both' : 'buffer'));
+                    } else if (ytOk) {
+                        setSelectedProvider('youtube');
+                    }
                 }
             })
             .catch(() => {});
@@ -441,21 +446,24 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     // Which platforms the selected profile actually has linked. `null` means
     // unknown (profile list not loaded) — in that case nothing is gated.
     const knownConnections = Array.isArray(connectedPlatforms);
-    const noAccountsConnected = knownConnections && connectedPlatforms.length === 0 && !ytDirectConfigured && !bufferConfigured;
-    const platformOptions = knownConnections
-        ? PLATFORM_OPTIONS.map((o) => {
-            if (o.value === 'youtube' && ytDirectConfigured) return o;
-            if (bufferChannels.some(c => c.service?.toLowerCase() === o.value)) return o;
-            if (connectedPlatforms.includes(o.value)) return o;
-            if (bufferConfigured) return o;
-            return { ...o, disabled: true, hint: 'not connected' };
-          })
-        : PLATFORM_OPTIONS;
+    const noAccountsConnected = knownConnections
+        ? (connectedPlatforms.length === 0 && !ytDirectConfigured && !(bufferConfigured && bufferChannels.length > 0))
+        : (!ytDirectConfigured && !(bufferConfigured && bufferChannels.length > 0) && !uploadPostKey);
+    const platformOptions = PLATFORM_OPTIONS.map((o) => {
+        if (o.value === 'youtube' && ytDirectConfigured) return o;
+        if (bufferChannels.some(c => c.service?.toLowerCase() === o.value)) return o;
+        if (connectedPlatforms && connectedPlatforms.includes(o.value)) return o;
+        if (uploadPostKey || (bufferConfigured && bufferChannels.length > 0)) return o;
+        return { ...o, disabled: true, hint: 'not connected' };
+    });
 
     const handleConnectAccounts = () => {
         setShowModal(false);
+        if (!ytDirectConfigured) {
+            window.location.href = '/api/youtube/auth/login';
+            return;
+        }
         if (onConnectSocials) onConnectSocials();
-        else window.open('https://app.upload-post.com', '_blank', 'noopener');
     };
 
     // Initialize/Reset form when modal opens
@@ -466,13 +474,23 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             setIsScheduling(true);
             setScheduleDate(getDefaultScheduleTime(index));
             setPostResult(null);
-            // Only preselect platforms the profile can actually publish to.
-            if (knownConnections) {
+            // Preselect platforms that are ready
+            if (knownConnections && connectedPlatforms.length > 0) {
                 const initialPlatforms = flagsFromList(connectedPlatforms);
-                if (ytDirectConfigured && connectedPlatforms.length === 0) {
-                    initialPlatforms.youtube = true;
-                }
+                if (ytDirectConfigured) initialPlatforms.youtube = true;
                 setPlatforms(initialPlatforms);
+            } else if (ytDirectConfigured) {
+                const initial = { youtube: true };
+                bufferChannels.forEach(c => {
+                    if (c.service) initial[c.service.toLowerCase()] = true;
+                });
+                setPlatforms(initial);
+            } else if (bufferChannels.length > 0) {
+                const initial = {};
+                bufferChannels.forEach(c => {
+                    if (c.service) initial[c.service.toLowerCase()] = true;
+                });
+                setPlatforms(initial);
             }
         }
         // Reset only when the modal opens for a clip; connection changes while
@@ -855,18 +873,12 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
     // Managed users, BYOK upload-post, direct YouTube, or Buffer integration
     const canPost = isManaged ||
         (uploadPostKey && uploadUserId) ||
-        (selectedProvider === 'buffer' && bufferConfigured) ||
-        (selectedProvider === 'youtube' && ytDirectConfigured) ||
-        (selectedProvider === 'both' && (bufferConfigured || ytDirectConfigured));
+        ytDirectConfigured ||
+        (bufferConfigured && bufferChannels.length > 0);
 
     const handlePost = async () => {
         if (!canPost) {
             setPostResult({ success: false, msg: "Please connect Buffer or YouTube Direct to publish/schedule." });
-            return;
-        }
-
-        if (noAccountsConnected && !bufferConfigured && !ytDirectConfigured) {
-            setPostResult({ success: false, msg: "Connect a social account first." });
             return;
         }
 
@@ -881,37 +893,75 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
             return;
         }
 
+        const effectiveProvider = (selectedProvider === 'buffer' && bufferChannels.length === 0 && ytDirectConfigured)
+            ? 'youtube'
+            : selectedProvider;
+
         setPosting(true);
         setPostResult(null);
 
-        // If scheduling is enabled, route to our persistent auto-post scheduler
+        // If scheduling is enabled, schedule directly with YouTube / Buffer and record in scheduler
         if (isScheduling && scheduleDate) {
             try {
+                const isoDate = new Date(scheduleDate).toISOString();
+                let directYtScheduled = false;
+                let ytShortsUrl = null;
+
+                // If YouTube Direct is configured and youtube is selected, attempt native YouTube schedule
+                if (ytDirectConfigured && (effectiveProvider === 'youtube' || selectedPlatforms.includes('youtube'))) {
+                    try {
+                        const ytRes = await apiFetch('/api/youtube/publish', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                job_id: jobId,
+                                clip_index: index,
+                                title: postTitle,
+                                description: postDescription,
+                                privacy_status: ytPrivacy,
+                                scheduled_at: isoDate,
+                            })
+                        });
+                        if (ytRes.ok) {
+                            const sent = await ytRes.json();
+                            if (sent.success || sent.shorts_url || sent.url) {
+                                directYtScheduled = true;
+                                ytShortsUrl = sent.shorts_url || sent.url;
+                            }
+                        }
+                    } catch (_) {
+                        // If direct YouTube publish fails (e.g. quota limit), falls through to OpenShorts scheduler
+                    }
+                }
+
                 const schedRes = await apiFetch('/api/schedule/clip', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         job_id: jobId,
                         clip_index: index,
-                        scheduled_at: new Date(scheduleDate).toISOString(),
+                        scheduled_at: isoDate,
                         platforms: selectedPlatforms,
-                        provider: selectedProvider,
+                        provider: effectiveProvider,
                         title: postTitle,
                         description: postDescription,
                         privacy_status: ytPrivacy,
                     })
                 });
-                if (!schedRes.ok) {
+                if (!schedRes.ok && !directYtScheduled) {
                     const errText = await schedRes.text();
                     let detail = errText;
                     try { detail = JSON.parse(errText).detail || errText; } catch {}
                     throw new Error(detail);
                 }
-                const schedData = await schedRes.json();
-                setScheduledInfo(schedData.schedule);
+                const schedData = schedRes.ok ? await schedRes.json() : null;
+                if (schedData?.schedule) setScheduledInfo(schedData.schedule);
                 setPostResult({
                     success: true,
-                    msg: `Auto-Post scheduled for ${new Date(scheduleDate).toLocaleString()}!`,
+                    msg: directYtScheduled
+                        ? `Scheduled directly in YouTube Shorts for ${new Date(scheduleDate).toLocaleString()}!`
+                        : `Auto-Post scheduled for ${new Date(scheduleDate).toLocaleString()}!`,
+                    url: ytShortsUrl,
                 });
                 setTimeout(() => {
                     setShowModal(false);
@@ -927,7 +977,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
         }
 
         // Direct Buffer publishing immediately
-        if (!isScheduling && (selectedProvider === 'buffer' || (selectedProvider === 'both' && bufferConfigured))) {
+        if (!isScheduling && (effectiveProvider === 'buffer' || (effectiveProvider === 'both' && bufferConfigured && bufferChannels.length > 0))) {
             try {
                 const res = await apiFetch('/api/buffer/publish', {
                     method: 'POST',
@@ -946,7 +996,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     throw new Error(detail);
                 }
                 const sent = await res.json();
-                if (selectedProvider === 'buffer') {
+                if (effectiveProvider === 'buffer') {
                     setPostResult({
                         success: true,
                         msg: `Published to ${sent.results?.length || 1} Buffer channels!`,
@@ -958,7 +1008,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     return;
                 }
             } catch (e) {
-                if (selectedProvider === 'buffer') {
+                if (effectiveProvider === 'buffer') {
                     setPostResult({ success: false, msg: `Buffer Publish Failed: ${e.message}` });
                     setPosting(false);
                     return;
@@ -967,8 +1017,8 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
         }
 
         // Direct YouTube upload immediately
-        const isDirectYt = ytDirectConfigured && (selectedProvider === 'youtube' || selectedProvider === 'both');
-        if (isDirectYt && !isScheduling) {
+        const isDirectYt = ytDirectConfigured && (effectiveProvider === 'youtube' || effectiveProvider === 'both' || selectedPlatforms.includes('youtube'));
+        if (isDirectYt && !isScheduling && (selectedPlatforms.length === 1 && selectedPlatforms[0] === 'youtube' || effectiveProvider === 'youtube')) {
             try {
                 const res = await apiFetch('/api/youtube/publish', {
                     method: 'POST',
@@ -988,6 +1038,13 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                     throw new Error(detail);
                 }
                 const sent = await res.json();
+                if (sent.quota_exceeded) {
+                    setPostResult({
+                        success: false,
+                        msg: sent.error || "YouTube daily API quota reached for today.",
+                    });
+                    return;
+                }
                 const link = sent.shorts_url || sent.url;
                 setPostResult({
                     success: true,
@@ -1551,17 +1608,13 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 title="post clip"
                 size="md"
                 footer={
-                    (selectedProvider === 'youtube' && !ytDirectConfigured && !uploadPostKey) ? (
+                    (!ytDirectConfigured && platforms.youtube && !bufferConfigured && !uploadPostKey) ? (
                         <a
                             href="/api/youtube/auth/login"
                             className="btn-primary w-full flex items-center justify-center gap-2 py-2.5 text-xs text-center font-medium"
                         >
                             <Youtube size={16} /> 1-Click Connect YouTube Channel
                         </a>
-                    ) : (noAccountsConnected && !platforms.youtube && !bufferConfigured) ? (
-                        <button onClick={handleConnectAccounts} className="btn-primary w-full">
-                            <Link2 size={16} /> connect accounts
-                        </button>
                     ) : (
                         <button
                             onClick={handlePost}
@@ -1703,7 +1756,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 {!canPost && (
                     <div className="mb-4 px-3 py-2 rounded-input text-xs text-warn bg-[color-mix(in_oklab,var(--color-warn)_10%,transparent)] flex items-start gap-2">
                         <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                        <div className="lowercase">configure api key in settings or youtube credentials in .env first.</div>
+                        <div className="lowercase">configure youtube credentials or buffer token in settings or .env first.</div>
                     </div>
                 )}
 

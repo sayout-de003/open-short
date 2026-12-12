@@ -64,7 +64,8 @@ SAMPLE_WIDTH = int(os.environ.get("LAYOUT_SAMPLE_WIDTH", "1024"))
 DECISION_FLAGS = {
     "none": [],
     "screencast": ["screencast_layout"],
-    "split": ["split_layout", "active_speaker"],
+    "split": ["split_layout", "active_speaker", "panel_layout"],
+    "panel": ["panel_layout", "active_speaker"],
 }
 
 VALID = set(DECISION_FLAGS)
@@ -72,13 +73,8 @@ VALID = set(DECISION_FLAGS)
 # On for every video the picker sees, whatever it answers. These modules decide
 # per SCENE with their own guards (split_layout: only scenes already GENERAL, two
 # faces of a real size side by side in the same frame for half the samples, at
-# least 2.5 s; active_speaker: both mouths move). The video-level "split" answer
-# is the wrong gate for them: an edited podcast cuts between close-ups and a wide
-# two-shot, the sampled frames are mostly close-ups, the model rightly answers
-# "none", and every two-shot rendered GENERAL, two small people floating in a
-# blurred strip. On such a podcast the per-scene check stacks the 39 s two-shot
-# and leaves the close-ups on TRACK.
-PER_SCENE_FLAGS = ["split_layout", "active_speaker"]
+# least 2.5 s; active_speaker: both mouths move; panel_layout: 3-4 faces for podcasts).
+PER_SCENE_FLAGS = ["split_layout", "active_speaker", "panel_layout"]
 
 
 def _module_flags(decision):
@@ -102,12 +98,14 @@ def apply(decision):
     including "none" and a failed call.
     """
     import active_speaker
+    import panel_layout
     import screencast_layout
     import split_layout
 
     modules = {"split_layout": split_layout,
                "screencast_layout": screencast_layout,
-               "active_speaker": active_speaker}
+               "active_speaker": active_speaker,
+               "panel_layout": panel_layout}
 
     touched = []
     for name in _flags_to_enable(decision):

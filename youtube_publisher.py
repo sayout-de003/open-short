@@ -13,6 +13,7 @@ Configuration (.env):
     # YOUTUBE_ACCESS_TOKEN=...
 """
 
+import datetime
 import os
 import sys
 import time
@@ -123,7 +124,7 @@ def get_youtube_credentials() -> Any:
         token_uri="https://oauth2.googleapis.com/token",
         client_id=client_id,
         client_secret=client_secret,
-        scopes=YOUTUBE_SCOPES,
+        scopes=None,
     )
 
     # Refresh token if needed
@@ -165,6 +166,7 @@ def upload_video_to_youtube(
     title: str,
     description: str = "",
     privacy_status: Optional[str] = None,
+    publish_at: Optional[str] = None,
     tags: Optional[List[str]] = None,
     category_id: Optional[str] = None,
     progress_callback=None,
@@ -176,12 +178,13 @@ def upload_video_to_youtube(
         title: Title of the video (max 100 characters).
         description: Description of the video.
         privacy_status: 'public', 'unlisted', or 'private'. Defaults to YOUTUBE_DEFAULT_PRIVACY.
+        publish_at: Optional ISO 8601 string for scheduled publishing. When set, privacy_status becomes 'private'.
         tags: List of keywords/tags.
         category_id: YouTube numeric category id (default 22).
         progress_callback: Optional callable(percent_int).
 
     Returns:
-        dict with video_id, url, shorts_url, title, description, privacy_status
+        dict with video_id, url, shorts_url, title, description, privacy_status, is_scheduled
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Video file not found: {file_path}")
@@ -189,6 +192,18 @@ def upload_video_to_youtube(
     status_val = (privacy_status or DEFAULT_PRIVACY).strip().lower()
     if status_val not in ("public", "unlisted", "private"):
         status_val = "public"
+
+    publish_at_iso = None
+    if publish_at:
+        try:
+            dt = datetime.datetime.fromisoformat(str(publish_at).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            publish_at_iso = dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            status_val = "private"
+        except Exception as pe:
+            print(f"⚠️ Could not parse publish_at ({publish_at}): {pe}")
+            publish_at_iso = None
 
     final_title = prepare_shorts_title(title)
     final_desc = prepare_shorts_description(description)
@@ -199,6 +214,13 @@ def upload_video_to_youtube(
 
     youtube = get_youtube_service()
 
+    status_dict: Dict[str, Any] = {
+        "privacyStatus": status_val,
+        "selfDeclaredMadeForKids": False,
+    }
+    if publish_at_iso:
+        status_dict["publishAt"] = publish_at_iso
+
     body = {
         "snippet": {
             "title": final_title,
@@ -206,10 +228,7 @@ def upload_video_to_youtube(
             "tags": final_tags,
             "categoryId": str(category_id or DEFAULT_CATEGORY_ID),
         },
-        "status": {
-            "privacyStatus": status_val,
-            "selfDeclaredMadeForKids": False,
-        },
+        "status": status_dict,
     }
 
     # Resumable upload chunk size (4MB chunks)
@@ -270,5 +289,7 @@ def upload_video_to_youtube(
         "title": final_title,
         "description": final_desc,
         "privacy_status": status_val,
+        "is_scheduled": bool(publish_at_iso),
+        "scheduled_at": publish_at_iso,
         "response": response,
     }
